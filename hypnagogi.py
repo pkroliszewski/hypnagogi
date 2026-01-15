@@ -234,7 +234,7 @@ def load_image_shimmer_map(path: str, target_w: int, target_h: int) -> np.ndarra
     # delikatne podbicie kontrastu, żeby było rozpoznawalne (możesz stroić)
     lum = np.clip((lum - 0.5) * 1.35 + 0.5, 0.0, 1.0).astype(np.float32)
 
-    return lum
+    return lum, surf
 
 
 
@@ -254,8 +254,9 @@ def main():
     bg = pygame.Surface((bg_w, bg_h))
 
     print("Loading memories")
-    img_map = load_image_shimmer_map("memories/1.png", bg_w, bg_h)
-    img_map2 = load_image_shimmer_map("memories/2.png", bg_w, bg_h)
+    img_map,surf4 = load_image_shimmer_map("memories/1.png", bg_w, bg_h)
+    img_map2,surf2 = load_image_shimmer_map("memories/2.png", bg_w, bg_h)
+    img_map3,surf3 = load_image_shimmer_map("memories/4.png", bg_w, bg_h)
 
     print("Loading video memories")
     video = VideoMap("memories/clip3.mp4", bg_w, bg_h, loop=True, slow_factor=4)
@@ -340,16 +341,8 @@ def main():
         shim0 = shimmer_maps[i0]
         shim1 = shimmer_maps[i1]
 
-        # crossfade (raz na klatkę)
-        phase = (t * 0.10) % 3.0
-        i0 = int(phase)
-        i1 = (i0 + 1) % 3
-        f = phase - i0
-        f = f * f * (3.0 - 2.0 * f)     # smoothstep
-        invf = 1.0 - f
-
-        speed = 0.09      # jak szybko wchodzi (w jednostkach "promienia" na sekundę)
-        sigma = 0.12      # grubość pierścienia (mniej = ostrzej)
+        speed = 0.19      # jak szybko wchodzi (w jednostkach "promienia" na sekundę)
+        sigma = 0.32      # grubość pierścienia (mniej = ostrzej)
         gamma = 0.04       # kontrast pierścienia
 
         # promień fali: 1 -> 0 -> 1 ...
@@ -377,7 +370,7 @@ def main():
         base_field = base_field.astype(np.float32)
 
         # 2) shimmer (czasowy połysk)
-        shimmer_mask = -0.55 + 2.45 * np.sin(n_shim * 1.0 + t * np.sin(t*0.1))
+        shimmer_mask = -1.55 + 2.45 * np.sin(n_shim * 1.0 + t * np.sin(t*0.1))
         img_shimmer = (0.15 * img_s * np.sin(1.0 + 0.2* t * np.sin(t*0.5))).astype(np.float32)
 
 
@@ -395,15 +388,20 @@ def main():
         # 4) tint tylko do koloru (nie do jasności)
         tint = 0.35 * np.sin(t * 0.8 + n_base * n_shim* 3.0).astype(np.float32)
 
-        b = (0 + 250 * ii + 20 * tint).clip(0, 255).astype(np.uint8)
-        g = (5 + 190 * ii + 40 * tint).clip(0, 255).astype(np.uint8)
-        r = (0  + 35  * ii + 30 * tint).clip(0, 255).astype(np.uint8)
+        b = (-10 + 250 * ii + 20 * tint).clip(0, 255).astype(np.uint8)
+        g = (-10 + 190 * ii + 40 * tint).clip(0, 255).astype(np.uint8)
+        r = (-10  + 35  * ii + 30 * tint).clip(0, 255).astype(np.uint8)
 
         buf_view[..., 0] = r
         buf_view[..., 1] = g
         buf_view[..., 2] = b
 
-        screen.blit(pygame.image.frombuffer(rgb_buf, (bg_w, bg_h), "RGB"), (0, 0))
+        surf1 = pygame.image.frombuffer(rgb_buf, (bg_w, bg_h), "RGB")
+        surf1f = pygame.transform.smoothscale(surf1, (bg_w*2, bg_h*2))
+        screen.blit(surf1f, (-bg_w*0.4, -bg_h*0.5))
+        screen.blit(surf1, (0,0), special_flags=pygame.BLEND_MAX)
+        #screen.blit(surf4, (0,0), special_flags=pygame.BLEND_MULT)
+
         fps = clock.get_fps()
         fps_text = font.render(f"{fps:5.1f} FPS", True, (40, 200, 255))
         screen.blit(fps_text, (10, 10))
