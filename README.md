@@ -58,6 +58,8 @@ Space advances down the table and wraps from REM to wakefulness.
 
 ### Photographs and video
 
+> **Bring your own memories.** The four sample photographs were found online. Their sources and licenses have not been verified. Replace them with your own photos or images you have permission to use. For a personal video memory, replace `memories/clip3.mp4` with your own clip.
+
 - Auto cycles through **1 → 2 → 3 → 4 → 1**. It switches once during each dark interval, when the photograph has completely faded. Video remains a manual choice.
 - The four bundled PNGs are now 1680 × 1050. To use your own, replace `memories/1.png` through `memories/4.png` and restart. Images load at their original resolution. The shader preserves proportions and crops centrally to fill the screen. Matching the display size gives a one-to-one pixel mapping.
 - OpenCV opens `memories/clip3.mp4` only when you press **5**. It advances one video frame every four rendered frames and loops. If the clip cannot open, the current source stays selected and the menu shows **5 N/A**.
@@ -71,4 +73,4 @@ Space advances down the table and wraps from REM to wakefulness.
 
 ## License
 
-[MIT](LICENSE)
+The [MIT license](LICENSE) covers the project code. It does not grant rights to the bundled photographs or video.
