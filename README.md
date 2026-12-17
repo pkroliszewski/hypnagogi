@@ -58,7 +58,9 @@ Space advances down the table and wraps from REM to wakefulness.
 
 ### Photographs and video
 
-> **Bring your own memories.** The four sample photographs were found online. Their sources and licenses have not been verified. Replace them with your own photos or images you have permission to use. For a personal video memory, replace `memories/clip3.mp4` with your own clip.
+> **Bring your own memories.** Replace the sample photographs and `memories/clip3.mp4` with your own photos and video, or use media you have permission to share.
+
+The four sample photographs come from HDQWalls. One example is [Gunpowder Falls River in Maryland](https://hdqwalls.com/wallpaper/1680x1050/gunpowder-falls-river-in-maryland). The sample video was found online, and its original source is unknown. The licenses for these media files have not been verified.
 
 - Auto cycles through **1 → 2 → 3 → 4 → 1**. It switches once during each dark interval, when the photograph has completely faded. Video remains a manual choice.
 - The four bundled PNGs are now 1680 × 1050. To use your own, replace `memories/1.png` through `memories/4.png` and restart. Images load at their original resolution. The shader preserves proportions and crops centrally to fill the screen. Matching the display size gives a one-to-one pixel mapping.
