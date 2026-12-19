@@ -5,9 +5,12 @@ import pygame
 from pathlib import Path
 import numpy as np
 import cv2
+from controls import Controls, DEFAULTS
 
 WORLD_SIZE = 1024
 FPS = 60
+TRAIL_MODE = "Neural + Plasma + Trails"
+ENGINES = ("Neural + Plasma", TRAIL_MODE, "Plasma", "Neural 2.0")
 
 # Umowne częstotliwości odniesienia EEG, spowolnione na potrzeby animacji.
 # N2 reprezentuje tło theta, REM ma rytm mieszany bez jednej częstotliwości.
@@ -22,14 +25,15 @@ SHIMMER_SLOWDOWN = 30.0
 
 NOISE_OCTAVES = 16               # było 4
 
-PLASMA_EDGE_SHARPNESS = 3.0
-PLASMA_INTENSITY = 1.2
+PLASMA_EDGE_SHARPNESS = 6.0
+PLASMA_INTENSITY = 2.2
 CENTER_DETAIL_POWER = 3.2
 ROTATION_DEG_PER_SEC = 2.0
 WAVE_SPEED = 0.13  # część szerokości ekranu na sekundę
+NEURAL_TIME_SCALE = 0.355
 WAVE_SPACING = 0.38
 WAVE_WIDTH = 0.082
-WAVE_STRENGTH = 0.72
+WAVE_STRENGTH = 0.372
 
 class VideoMemory:
     def __init__(self, path, ctx):
@@ -193,19 +197,156 @@ def desktop_noise(w, h):
     )
 
 
-MEMORY_TINT = 0.6  # 0 = oryginalne kolory, 1 = wyłącznie błękit plazmy
-MEMORY_START = 0.15
+MEMORY_TINT = 0.7  # 0 = oryginalne kolory, 1 = wyłącznie błękit plazmy
+MEMORY_START = 0.35
 MEMORY_FULL = 0.43
 
 
-def create_renderer(ctx, size):
-    program = ctx.program(vertex_shader="""#version 330
+VERTEX_SHADER = """#version 330
         void main() {
             vec2 p = vec2((gl_VertexID << 1) & 2, gl_VertexID & 2);
             gl_Position = vec4(p*2.0-1.0,0.0,1.0);
-        }""", fragment_shader=Path(__file__).with_name("plasma.frag").read_text())
-    for unit, name in enumerate(("firstMap", "nextMap", "memoryImage", "hud")):
+        }"""
+
+
+class NeuralField:
+    STEP = 1 / 120
+
+    def __init__(self, ctx, size, maps):
+        self.ctx = ctx
+        scale = 420 / min(size)
+        grid = tuple(round(d * scale) for d in size)
+        self.tissues = []
+        for base, detail in zip(*maps):
+            coarse = cv2.resize(base, grid, interpolation=cv2.INTER_AREA)
+            fine = cv2.resize(detail, grid, interpolation=cv2.INTER_AREA)
+            smooth = cv2.GaussianBlur(coarse, (0, 0), 8)
+            branches = cv2.GaussianBlur(fine, (0, 0), 5)
+            tissue = np.stack((smooth, branches, coarse, fine), axis=-1)
+            tex = ctx.texture(grid, 4, tissue.astype(np.float16), dtype="f2")
+            tex.repeat_x = tex.repeat_y = False
+            self.tissues.append(tex)
+        self.rng = np.random.default_rng(42)
+        self.focus_index = -1
+        self.focus = None
+        self.extent = np.array(grid) / min(grid)
+        self.buffers = []
+        for _ in range(2):
+            tex = ctx.texture(grid, 4, dtype="f2")
+            tex.repeat_x = tex.repeat_y = False
+            buffer = ctx.framebuffer([tex])
+            buffer.clear()
+            self.buffers.append(buffer)
+        ctx.screen.use()
+        self.program = ctx.program(vertex_shader=VERTEX_SHADER,
+                                   fragment_shader=Path(__file__).with_name("neural.frag").read_text())
+        self.quad = ctx.vertex_array(self.program, [])
+        for unit, name in enumerate(("previous", "fibers", "memoryImage")):
+            self.program[name].value = unit
+        self.program["nextFibers"].value = 5
+        self.memory_shift = np.zeros(2)
+        self.direction = np.zeros(2)
+        self.velocity = np.zeros(2)
+        self.elapsed = self.pending = 0.0
+
+    def choose_focus(self):
+        # Favor fresh areas next to a recent discharge, with some spontaneous activity.
+        charge = self.buffers[0].color_attachments[0]
+        charge.build_mipmaps(max_level=4)
+        charge.filter = (moderngl.LINEAR, moderngl.LINEAR)
+        w, h = (n // 16 for n in charge.size)
+        data = np.frombuffer(charge.read(level=4), np.float16).reshape(h, w, 4)
+        fatigue = data[:, :, 1].astype(np.float32)
+        nearby = cv2.GaussianBlur(fatigue, (0, 0), 3.5, borderType=cv2.BORDER_CONSTANT)
+        y, x = np.indices((h, w))
+        edge = np.minimum(np.minimum(x, w-1-x), np.minimum(y, h-1-y))
+        weights = (0.0015 + nearby**2 * 6) * np.exp(-7*fatigue) * np.clip(edge/4, 0, 1)
+        row, col = divmod(self.rng.choice(w*h, p=weights.ravel()/weights.sum()), w)
+        return tuple(((np.array([col, row])+0.5)/(w, h)-0.5)*self.extent)
+
+    def advance(self, dt, envelope, show_memory, settings):
+        # Limit catch-up after a pause without increasing the integration step.
+        self.pending += min(dt, 0.05) * NEURAL_TIME_SCALE * settings["speed"]
+        # Recenter only while the memory is invisible.
+        hidden = not show_memory or envelope < MEMORY_START
+        if hidden:
+            self.memory_shift.fill(0)
+        self.program["turbulence"].value = settings["turbulence"]
+        self.program["transport"].value = (settings["reach"], settings["loss"], settings["trace"], settings["trigger"])
+        self.program["envelope"].value = envelope
+        self.program["showMemory"].value = show_memory
+        while self.pending >= self.STEP:
+            self.pending -= self.STEP
+            self.elapsed += self.STEP
+            focus_index = int(self.elapsed / 1.65)
+            if focus_index != self.focus_index:
+                self.focus_index = focus_index
+                next_focus = self.choose_focus()
+                # One direction for the whole frame, from the old focus to the new one.
+                delta = np.asarray(next_focus) - self.focus if self.focus is not None else np.asarray(next_focus)
+                self.direction = delta / max(np.linalg.norm(delta), 1e-8)
+                self.program["lastFocus"].value = self.focus or next_focus
+                self.focus = next_focus
+                self.program["focus"].value = self.focus
+            self.velocity += (self.direction - self.velocity) * (1 - math.exp(-self.STEP / 0.21))
+            if not hidden:
+                self.memory_shift += self.velocity * (0.055 * self.STEP * settings["flow"]) / self.extent
+            self.program["memoryShift"].value = tuple(self.memory_shift)
+            phase = self.elapsed / 3.7
+            index = int(phase) % len(self.tissues)
+            self.tissues[index].use(1)
+            self.tissues[(index+1) % len(self.tissues)].use(5)
+            self.program["phase"].value = phase % 1
+            self.program["time"].value = self.elapsed
+            self.buffers[0].color_attachments[0].use(0)
+            self.buffers[1].use()
+            self.quad.render(vertices=3)
+            self.buffers.reverse()
+        self.ctx.screen.use()
+
+
+class AfterglowLayer:
+    """Independent, memory-free trails. No feedback into NeuralField."""
+    STEP = 1 / 60
+
+    def __init__(self, ctx, grid):
+        self.ctx = ctx
+        self.buffers = []
+        for _ in range(2):
+            tex = ctx.texture(grid, 1, dtype="f2")
+            tex.repeat_x = tex.repeat_y = False
+            buffer = ctx.framebuffer([tex])
+            buffer.clear()
+            self.buffers.append(buffer)
+        ctx.screen.use()
+        self.program = ctx.program(vertex_shader=VERTEX_SHADER,
+                                   fragment_shader=Path(__file__).with_name("trails.frag").read_text())
+        self.program["history"].value = 6
+        self.program["firstMap"].value = 0
+        self.program["nextMap"].value = 1
+        self.quad = ctx.vertex_array(self.program, [])
+        self.pending = self.elapsed = 0.0
+
+    def advance(self, dt, fade):
+        self.pending += min(dt, 0.05)
+        self.program["fade"].value = fade
+        while self.pending >= self.STEP:
+            self.pending -= self.STEP
+            self.elapsed += self.STEP
+            self.program["time"].value = self.elapsed
+            self.buffers[0].color_attachments[0].use(6)
+            self.buffers[1].use()
+            self.quad.render(vertices=3)
+            self.buffers.reverse()
+        self.ctx.screen.use()
+        self.buffers[0].color_attachments[0].use(6)
+
+
+def create_renderer(ctx, size):
+    program = ctx.program(vertex_shader=VERTEX_SHADER, fragment_shader=Path(__file__).with_name("plasma.frag").read_text())
+    for unit, name in enumerate(("firstMap", "nextMap", "memoryImage", "hud", "activity")):
         program[name].value = unit
+    program["trails"].value = 6
     program["size"].value = size
     program["wave"].value = WAVE_SPEED, WAVE_SPACING, WAVE_WIDTH, WAVE_STRENGTH
     program["power"].value = CENTER_DETAIL_POWER
@@ -228,8 +369,13 @@ def main():
     bg_w, bg_h = size
     print("Fullscreen", size, ctx.info["GL_RENDERER"])
     program, quad = create_renderer(ctx, size)
+    maps = desktop_noise(*size)
+    field = NeuralField(ctx, size, maps)
+    trails = None
+    engine_index = 0
     noise = [ctx.texture(size, 2, np.stack(pair, axis=-1), dtype="f4")
-             for pair in zip(*desktop_noise(*size))]
+             for pair in zip(*maps)]
+    del maps
     for tex in noise:
         tex.repeat_x = tex.repeat_y = False
 
@@ -252,6 +398,10 @@ def main():
     screen = pygame.Surface((bg_w, strip * 2), pygame.SRCALPHA)
     hud = ctx.texture(screen.get_size(), 4)
     hud.use(3)
+    controls = Controls(ctx, size)
+    program["panel"].value = 7
+    program["panelRect"].value = tuple(controls.rect)
+    mist_time = 0.0
     clock = pygame.time.Clock()
     t = 0.0
     running = True
@@ -262,11 +412,17 @@ def main():
 
 
         for event in pygame.event.get():
+            if ENGINES[engine_index] in (ENGINES[0], TRAIL_MODE) and controls.handle(event):
+                continue
             if event.type == pygame.QUIT:
                 running = False
             elif event.type == pygame.KEYDOWN:
                 if event.key == pygame.K_ESCAPE:
                     running = False
+                elif event.key == pygame.K_n:
+                    engine_index = (engine_index + 1) % len(ENGINES)
+                    controls.visible = False
+                    controls.drag = None
                 elif event.key == pygame.K_SPACE:
                     mode = (mode + 1) % len(SHIMMER_MODES)
                 elif event.key == pygame.K_a:
@@ -295,13 +451,18 @@ def main():
                         video = None
                     selected = choice
 
-        phase = (t * 0.10) % 3.0
+        engine = ENGINES[engine_index]
+        combined = engine in (ENGINES[0], TRAIL_MODE)
+        settings = controls.values if combined else DEFAULTS
+        mist_time += dt * settings["drift"]
+        program["neuralEdge"].value = settings["neural_edge"]
+        program["mistTime"].value = mist_time
+        program["look"].value = (settings["mist"], settings["edge"], settings["scale"], settings["light"])
+        phase = ((mist_time if combined else t) * 0.10) % 3.0
         i0 = int(phase) % 3
         i1 = (i0 + 1) % 3
         f = phase - int(phase)
         f = f * f * (3 - 2 * f)  # smoothstep
-        noise[i0].use(0)
-        noise[i1].use(1)
         program["fade"].value = f
         program["time"].value = t
         program["angle"].value = math.radians(t * ROTATION_DEG_PER_SEC)
@@ -325,6 +486,22 @@ def main():
         else:
             memory.use(2)
 
+        if engine != "Plasma":
+            field.advance(dt, envelope, memory is not None, settings)
+        program["neural"].value = engine != "Plasma"
+        program["plasmaEnabled"].value = engine != "Neural 2.0"
+        field.buffers[0].color_attachments[0].use(4)
+        program["memoryShift"].value = tuple(field.memory_shift) if engine != "Plasma" else (0, 0)
+        noise[i0].use(0)
+        noise[i1].use(1)
+        program["showTrails"].value = engine == TRAIL_MODE
+        if engine == TRAIL_MODE:
+            if trails is None:
+                trails = AfterglowLayer(ctx, field.buffers[0].size)
+            trails.advance(dt, f)
+        else:
+            noise[i0].use(6)  # Keep the inactive sampler bound on macOS.
+
         screen.fill((0, 0, 0, 0))
         x = 10
         for index, label in enumerate(labels):
@@ -342,9 +519,16 @@ def main():
         mode_text = menu_font.render(f"Spacja   {mode_name}   {period:.1f} s", True, (160, 180, 195))
         screen.blit(mode_text, mode_text.get_rect(topright=(bg_w - 8, 8)))
 
+        title = menu_font.render(f"N   {engine}", True, (60, 225, 255))
+        screen.blit(title, title.get_rect(midtop=(bg_w // 2, 8)))
         fps = clock.get_fps()
         fps_text = font.render(f"{fps:5.1f} FPS", True, (40, 200, 255))
         screen.blit(fps_text, (10, 10))
+        if combined:
+            hint = menu_font.render("Enter   Parametry", True, (160, 180, 195))
+            screen.blit(hint, hint.get_rect(center=(bg_w//2, strip + strip//2)))
+        controls.draw()
+        program["showPanel"].value = controls.visible
         hud.write(pygame.image.tobytes(screen, "RGBA"))
         quad.render(vertices=3)
         pygame.display.flip()

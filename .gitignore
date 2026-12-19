@@ -2,3 +2,7 @@
 .noise_cache/
 __pycache__/
 *.pyc
+hypnagogi-settings.json
+hypnagogi-settings.json.tmp
+.DS_Store
+/backups/hypnagogi-settings-*.json

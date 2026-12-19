@@ -2,7 +2,15 @@
 
 Hypnagogi is a fullscreen visual experiment inspired by the transition from wakefulness to sleep. Blue plasma slowly rotates as irregular waves travel inward. A separate pulse of light reveals fragments of photographs or video, then lets them fade back into the dark.
 
-The simulation starts in **Auto** with the first photograph and **N3 deep sleep**, a 20-second pulse. Press **0** to watch the plasma alone.
+The simulation starts in **Neural + Plasma**, with **Auto** cycling photographs and **N3 deep sleep** setting a 20-second pulse. Press **0** to watch the waves alone. Press **N** to cycle through all four views. In the combined view, a soft plasma cloud surrounds the active regions. The original Plasma view retains its inward waves.
+
+Press **N** once from startup to add **Trails**. This view keeps the same foreground and adds long, thin blue afterimages underneath. The extra layer has its own fading buffer and never samples photos or video.
+
+## Neural 2.0
+
+Local activity reshapes the paths that carry it. Three changing noise fields steer the flow, and recent activity bends it further. New sources favor the edges of recently active patches, where fatigue is lower. The afterglow travels with the signal as one source fades into the next. Nearby regions pass the signal on, absorb it or reinforce it according to local noise, image brightness and recent activity. Overlapping signals can reveal another fragment of the memory away from the original source. All neural views use the same shimmer rhythm. Photographs and video drift as a whole in the direction of successive activation centers. Only the reveal mask varies locally.
+
+The GPU alternates between two buffers holding charge, fatigue, afterglow and local reinforcement. The simulation runs at 120 steps per simulated second and 55% time scale. Its shorter side has 420 cells. The final image uses the full display resolution. Switching to Plasma pauses the neural simulation.
 
 ## Install and run
 
@@ -17,7 +25,7 @@ python -m pip install -r requirements.txt
 python hypnagogi.py
 ```
 
-On Windows with Git Bash, activate the environment with `source .venv/Scripts/activate`. If you are updating an existing installation, rerun the dependency installation step to install ModernGL. Keep [plasma.frag](plasma.frag) alongside [hypnagogi.py](hypnagogi.py).
+On Windows with Git Bash, activate the environment with `source .venv/Scripts/activate`. If you are updating an existing installation, rerun the dependency installation step to install ModernGL. Keep [trails.frag](trails.frag), [neural.frag](neural.frag) and [plasma.frag](plasma.frag) alongside [hypnagogi.py](hypnagogi.py).
 
 The first launch at a new display size takes longer while NumPy builds six noise maps. Subsequent launches reuse the local `.noise_cache/` directory.
 
@@ -26,13 +34,26 @@ The first launch at a new display size takes longer while NumPy builds six noise
 | Key | Action |
 | --- | --- |
 | **A** | Toggle Auto. Turning it off keeps the current photograph. Turning it on from video or plasma alone starts with photo 1. |
-| **0** | Show plasma alone. |
+| **Enter** | Open or close live controls in either Neural + Plasma view. |
+| **N** | Cycle through Neural + Plasma → Neural + Plasma + Trails → Plasma → Neural 2.0 without changing the selected memory or pulse mode. |
+| **0** | Hide memories in either renderer. |
 | **1–4** | Select one photograph. |
 | **5** | Play the looping video in slow motion. |
 | **Space** | Cycle through pulse modes without restarting the current pulse. |
-| **Esc** | Exit fullscreen and close the simulation. |
+| **Esc** | Close the controls first, or exit if they are hidden. |
 
 Any number key turns Auto off. The bottom of the screen shows the active source and Auto status. The top shows frame rate, pulse mode and seconds per cycle.
+
+## Live controls
+
+Press **Enter** in Neural + Plasma or Neural + Plasma + Trails. Drag a slider to preview changes while the simulation runs. The small mark on each track indicates the original value (1×). Both combined views share the settings.
+
+- **Plazma** adjusts mist intensity, edge sharpness, drift speed and cloud size.
+- **Neural** adjusts brightness, edge sharpness, turbulence, simulation speed, propagation range, damping, afterglow duration and stimulus strength. Sharpness controls the contours of neural light and memory patches. Turbulence controls how strongly the flow bends around local activity. Both default to 1× when loading older settings. Changing the simulation speed leaves the selected shimmer period intact.
+
+**Prędkość wspomnień** adjusts only the translation speed. At 0× the image stops, 1× is normal speed and 2× doubles it. When fully hidden, the image recenters for the next pulse. Existing settings files default to 1×. Classic Plasma stays static and Neural 2.0 uses 1×.
+
+**Zapisz** saves the thirteen values to a single local file, `hypnagogi-settings.json`, next to the script. **Wczytaj** restores that save. **Domyślne** previews the original settings without overwriting the file. On startup, missing or invalid settings fall back to defaults. Closing the panel keeps live changes for the session. Save explicitly to keep them across launches.
 
 ## Pulse modes
 
@@ -48,7 +69,7 @@ Each mode uses a smooth sinusoidal pulse at a fixed tempo. The names are artisti
 
 Space advances down the table and wraps from REM to wakefulness.
 
-## What changed
+## Original plasma renderer and shared features
 
 ### Motion and light
 
